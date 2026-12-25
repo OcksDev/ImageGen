@@ -68,7 +68,7 @@ app.MapPost("/api/send", (Msg m) =>
             log.Clear();
             var info = new ProcessStartInfo("dotnet", ["run", "TextToImage.cs"])
             {
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                RedirectStandardInput = true, StandardInputEncoding = new UTF8Encoding(false), RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             };
             info.Environment["PYTHONUNBUFFERED"] = "1";
@@ -97,7 +97,7 @@ IEnumerable<DirectoryInfo> Models() =>
     (Directory.Exists(hub) ? new DirectoryInfo(hub).GetDirectories("models--*") : [])
     .Concat(Directory.Exists(xet) ? [new DirectoryInfo(xet)] : []);
 
-app.MapGet("/api/models", () => Models().Select(d => new
+app.MapGet("/api/models", () => Models().Where(d => d.Name != "xet").Select(d => new
 {
     id = d.Name,
     name = d.Name == "xet" ? "Temporary download cache" : d.Name["models--".Length..].Replace("--", "/"),
@@ -128,7 +128,7 @@ async Task Pump(StreamReader reader, bool normal)
                 cr = ch == '\r';
                 if (!cr) log.Append(ch);
             }
-            if (log.Length > 6000) log.Remove(0, log.Length - 6000);
+            if (log.Length > 20000) log.Remove(0, log.Length - 20000);
             if (normal)
             {
                 tail += new string(buffer, 0, n).Replace("\r", "");

@@ -15,14 +15,18 @@ input,button{font:inherit;border:0;border-radius:8px;padding:12px}
 input{background:var(--card);color:var(--ink);width:100%;min-width:0;border:1px solid var(--dim)}
 button{background:var(--safe);color:var(--on);font-weight:700}
 button:disabled{opacity:.4}
-#grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:14px 0}
-#grid img{width:100%;display:block;background:var(--card)}
-#grid img:first-child{grid-column:1/-1}
+textarea{font:inherit;width:100%;min-height:150px;padding:12px;border-radius:8px;border:1px solid var(--dim);background:var(--card);color:var(--ink)}
+.row{display:flex;gap:8px;margin-top:8px;align-items:center}
+.pick{flex:1;min-width:0;text-align:left;background:var(--card);color:var(--ink);overflow-wrap:anywhere}
+.plain{background:none;color:var(--safe);padding:8px 0}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.fields label{color:var(--dim);font-size:14px}
+.wide{width:100%}
+#results img,.wait{width:100%;display:block;margin-top:10px;border-radius:4px}
+.wait{aspect-ratio:1;background:var(--card);color:var(--dim);display:grid;place-items:center}
 pre{white-space:pre-wrap;word-break:break-word;font-size:12px;max-height:240px;overflow:auto;background:var(--card);padding:10px}
 details{margin:12px 0}
-.row{display:flex;gap:8px;margin-top:8px}
-.row.model{justify-content:space-between;align-items:center}
-#bar{position:fixed;inset:auto 0 0;background:var(--card);padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
+body{padding-bottom:30px}
 #view{position:fixed;inset:0;background:#000;display:flex;align-items:center;justify-content:center}
 #view img{max-width:100%;max-height:100%}
 [hidden]{display:none!important}
@@ -35,20 +39,45 @@ details{margin:12px 0}
   <summary>Connection</summary>
   <div class="row"><input id="key" type="password" placeholder="Sync key from your computer" aria-label="Sync key"><button id="connect">Connect</button></div>
 </details>
-<div id="grid"></div>
+
+<section id="s1" hidden>
+  <h2>Choose a model</h2>
+  <div id="models"></div>
+  <details><summary>Add a new model</summary>
+    <div class="row"><input id="link" placeholder="Hugging Face link" aria-label="Hugging Face link"><button id="add">Add</button></div>
+  </details>
+</section>
+
+<section id="s2" hidden>
+  <button class="plain" data-back>Back to models</button>
+  <h2 id="heading2"></h2>
+  <div id="files"></div>
+  <div class="row" id="answerRow"><input id="answer" aria-labelledby="heading2" autocomplete="off"><button id="reply">Answer</button></div>
+</section>
+
+<section id="s3" hidden>
+  <button class="plain" data-back>Change model</button>
+  <textarea id="prompt" placeholder="Describe a picture" aria-label="Prompt"></textarea>
+  <div class="fields">
+    <label>Images per prompt<input id="images" type="number" min="1" max="20" value="1"></label>
+    <label>Steps<input id="steps" type="number" min="1" placeholder="Default"></label>
+    <label>Width<input id="width" type="number" step="16" placeholder="Default"></label>
+    <label>Height<input id="height" type="number" step="16" placeholder="Default"></label>
+    <label>Guidance<input id="guidance" type="number" step="0.5" min="0" placeholder="Default"></label>
+    <label>Seed<input id="seed" type="number" min="0" placeholder="Default"></label>
+  </div>
+  <button id="go" class="wide">Generate</button>
+  <div id="results"></div>
+</section>
+
 <details><summary>Activity</summary><pre id="log"></pre></details>
-<details id="modelBox"><summary>Downloaded models</summary><div id="models"></div></details>
-<div id="bar">
-  <p id="question">Connect to your computer to start.</p>
-  <div class="row"><input id="text" aria-labelledby="question" autocomplete="off"><button id="send" disabled>Send</button></div>
-  <div class="row"><button id="stop" hidden>Stop model</button></div>
-</div>
 <div id="view" hidden><img alt="Full size picture"></div>
 <script>
 const $ = id => document.getElementById(id);
 const store = { get(k){try{return localStorage.getItem(k)||""}catch{return ""}}, set(k,v){try{localStorage.setItem(k,v)}catch{}} };
 $("key").value = store.get("key");
-let base = "", key = "", timer, shown = "", km;
+let base = "", key = "", km, timer, epoch = 0;
+let screen = "", loaded = false, batch = null, images = [], shown = "", listed = false, chosen = "";
 
 const utf8 = new TextEncoder();
 const sha = async t => new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(t)));
@@ -87,36 +116,124 @@ async function api(path, body) {
 }
 const imageUrl = n => `${base}/img/${encodeURIComponent(n)}?k=${km.token}`;
 
+function show(id) {
+  if (screen === id) return;
+  screen = id;
+  for (const s of ["s1", "s2", "s3"]) $(s).hidden = s !== id;
+  if (id === "s1") loadModels();
+  scrollTo(0, 0);
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  e.className = cls; e.textContent = text || "";
+  return e;
+}
+
 async function poll() {
   clearTimeout(timer);
+  const mine = ++epoch;
   try {
     if (!base) base = await discover();
     const s = await api("state");
-    const q = s.question, ready = q.startsWith("Prompt");
-    $("setup").open = false;
-    $("status").textContent = !s.running ? "Connected. No model loaded." : ready ? "Ready." : q ? "Your computer has a question." : "Working…";
-    $("question").textContent = !s.running ? "Paste a Hugging Face model link" : ready ? "Describe a picture" : q || "Please wait…";
-    $("text").type = /token/i.test(q) ? "password" : "text";
-    $("send").textContent = !s.running ? "Load model" : ready ? "Generate" : "Answer";
-    $("send").disabled = s.running && !q;
-    $("stop").hidden = !s.running;
-    if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
-    if (s.images.join() !== shown) {
-      shown = s.images.join();
-      $("grid").replaceChildren(...s.images.map(n => {
-        const img = new Image();
-        img.src = imageUrl(n); img.alt = "Generated picture"; img.loading = "lazy";
-        img.onclick = () => { $("view").firstElementChild.src = img.src; $("view").hidden = false; };
-        return img;
-      }));
-    }
+    if (mine !== epoch) return;
+    render(s);
   } catch (e) {
+    if (mine !== epoch) return;
     $("status").textContent = e instanceof TypeError ? "Can't reach your computer. Looking for it again…" : e.message;
     if (e instanceof TypeError) base = "";
     $("setup").open = true;
-    $("send").disabled = true;
   }
   timer = setTimeout(poll, base ? 1500 : 10000);
+}
+
+function render(s) {
+  const q = s.question, ready = q.startsWith("Prompt");
+  $("setup").open = false;
+  if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
+  loaded = s.running && (loaded || ready || s.log.includes("Prompt (blank to quit):"));
+  images = s.images;
+  if (!s.running) {
+    const error = s.log.match(/(Couldn't load|Stopped:|This .*supported).*/);
+    $("status").textContent = error ? error[0] : "Connected.";
+    batch = null;
+    show("s1");
+  } else if (loaded) {
+    show("s3");
+    if (ready && batch) batch.done = true;
+    $("go").disabled = !ready;
+    $("status").textContent = ready ? "Ready." : "Generating…";
+    drawResults();
+  } else {
+    show("s2");
+    const picking = q.startsWith("Which file");
+    const names = picking ? [...s.log.matchAll(/^ +(\d+)\. (.+)$/gm)] : [];
+    const signature = names.map(n => n[2]).join();
+    if ($("files").dataset.list !== signature) {
+      $("files").dataset.list = signature;
+      $("files").replaceChildren(...names.map(([, number, name]) => {
+        const row = el("div", "row"), b = el("button", "pick", name);
+        b.onclick = () => { $("files").replaceChildren(); send(number); };
+        row.append(b);
+        return row;
+      }));
+    }
+    $("heading2").textContent = picking ? "Choose a file" : q || "Loading " + chosen + "…";
+    $("answerRow").hidden = !q || picking;
+    $("answer").type = /token/i.test(q) ? "password" : "text";
+    $("status").textContent = q ? "Your turn." : "Working. The first load can take a long time.";
+  }
+}
+
+function picture(name) {
+  const img = new Image();
+  img.src = imageUrl(name); img.alt = "Generated picture"; img.loading = "lazy";
+  img.onclick = () => { $("view").firstElementChild.src = img.src; $("view").hidden = false; };
+  return img;
+}
+function drawResults() {
+  const fresh = batch ? images.filter(n => !batch.before.has(n)).reverse() : [];
+  const waiting = batch ? Math.max(0, batch.count - fresh.length) : 0;
+  const older = images.filter(n => !fresh.includes(n));
+  const signature = [base, ...images, waiting, batch?.done].join();
+  if (signature === shown) return;
+  shown = signature;
+  $("results").replaceChildren(
+    ...fresh.map(picture),
+    ...Array.from({ length: waiting }, () => el("div", "wait", batch.done ? "Failed. See Activity." : "Loading…")),
+    ...older.map(picture));
+}
+
+async function send(value) {
+  epoch++;
+  try { await api("send", { value }); } catch (e) { alert("Couldn't send that. Try again."); batch = null; }
+  poll();
+}
+function start(name) {
+  if (!name) return;
+  chosen = name; loaded = false;
+  $("heading2").textContent = "Loading " + name + "…";
+  $("files").replaceChildren(); $("files").dataset.list = "";
+  $("answerRow").hidden = true;
+  show("s2");
+  send(name);
+}
+
+async function loadModels() {
+  try {
+    const list = await api("models");
+    $("models").replaceChildren(...list.map(m => {
+      const row = el("div", "row"), pick = el("button", "pick", `${m.name} (${m.gb.toFixed(1)} GB)`), del = el("button", "plain", "Delete");
+      pick.onclick = () => start(m.name);
+      del.onclick = async () => {
+        if (!confirm(`Permanently delete ${m.name}?`)) return;
+        try { await api("delete", { value: m.id }); } catch { alert("Couldn't delete it."); }
+        loadModels();
+      };
+      row.append(pick, del);
+      return row;
+    }));
+    if (!list.length) $("models").textContent = "No models yet. Add one below.";
+  } catch { $("models").textContent = "Couldn't load the list."; screen = ""; }
 }
 
 async function connect() {
@@ -124,43 +241,31 @@ async function connect() {
   if (key.length !== 20) { if (key) $("status").textContent = "The sync key has 20 characters."; return; }
   store.set("key", key);
   km = await keyMaterial(key);
-  base = ""; shown = "";
+  base = ""; shown = ""; screen = "";
   $("status").textContent = "Looking for your computer…";
   poll();
 }
-async function send() {
-  const value = $("text").value.trim();
-  if (!value || $("send").disabled) return;
-  $("send").disabled = true;
-  try { await api("send", { value }); $("text").value = ""; } catch (e) { alert(e.message); }
-  poll();
-}
-async function loadModels() {
-  if (!base) return;
-  try {
-    const list = await api("models");
-    $("models").replaceChildren(...list.map(m => {
-      const row = document.createElement("div"), label = document.createElement("span"), del = document.createElement("button");
-      row.className = "row model";
-      label.textContent = `${m.name} (${m.gb.toFixed(1)} GB)`;
-      del.textContent = "Delete";
-      del.onclick = async () => {
-        if (!confirm(`Permanently delete ${m.name}?`)) return;
-        try { await api("delete", { value: m.id }); } catch { alert("Couldn't delete. Stop the model first."); }
-        loadModels();
-      };
-      row.append(label, del);
-      return row;
-    }));
-    if (!list.length) $("models").textContent = "No models downloaded yet.";
-  } catch (e) { $("models").textContent = "Couldn't load the list."; }
-}
 $("connect").onclick = connect;
-$("send").onclick = send;
-$("text").onkeydown = e => { if (e.key === "Enter") send(); };
-$("stop").onclick = () => api("stop", {}).then(poll);
+$("add").onclick = () => start($("link").value.trim());
+$("reply").onclick = () => { const v = $("answer").value.trim(); if (v) { $("answer").value = ""; $("answerRow").hidden = true; send(v); } };
+for (const b of document.querySelectorAll("[data-back]")) b.onclick = async () => {
+  epoch++;
+  try { await api("stop", {}); } catch {}
+  loaded = false; batch = null;
+  poll();
+};
+$("go").onclick = () => {
+  const request = { prompt: $("prompt").value.trim() };
+  if (!request.prompt) { $("prompt").focus(); return; }
+  for (const id of ["images", "steps", "width", "height", "guidance", "seed"]) request[id] = $(id).value;
+  const count = Math.min(20, Math.max(1, parseInt(request.images) || 1));
+  request.images = String(count);
+  batch = { before: new Set(images), count, done: false };
+  $("go").disabled = true;
+  drawResults();
+  send(JSON.stringify(request));
+};
 $("view").onclick = () => $("view").hidden = true;
-$("modelBox").ontoggle = () => { if ($("modelBox").open) loadModels(); };
 connect();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 </script>
