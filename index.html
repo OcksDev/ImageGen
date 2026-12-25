@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Darkroom</title>
+<style>
+:root{--bg:#f3eff0;--card:#fff;--ink:#241619;--dim:#75636a;--safe:#b3261e;--on:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#190e11;--card:#2a191e;--ink:#f7e9e4;--dim:#b4979c;--safe:#ff5a47;--on:#190e11}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding:env(safe-area-inset-top) 14px 190px}
+h1{font:700 2rem/1 Georgia,serif;margin:18px 0 4px}
+p{color:var(--dim);margin:6px 0}
+input,button{font:inherit;border:0;border-radius:8px;padding:12px}
+input{background:var(--card);color:var(--ink);width:100%;min-width:0;border:1px solid var(--dim)}
+button{background:var(--safe);color:var(--on);font-weight:700}
+button:disabled{opacity:.4}
+#grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:14px 0}
+#grid img{width:100%;display:block;background:var(--card)}
+#grid img:first-child{grid-column:1/-1}
+pre{white-space:pre-wrap;word-break:break-word;font-size:12px;max-height:240px;overflow:auto;background:var(--card);padding:10px}
+details{margin:12px 0}
+.row{display:flex;gap:8px;margin-top:8px}
+.row.model{justify-content:space-between;align-items:center}
+#bar{position:fixed;inset:auto 0 0;background:var(--card);padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
+#view{position:fixed;inset:0;background:#000;display:flex;align-items:center;justify-content:center}
+#view img{max-width:100%;max-height:100%}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Darkroom</h1>
+<p id="status" role="status">Not connected.</p>
+<details id="setup" open>
+  <summary>Connection</summary>
+  <div class="row"><input id="url" type="url" placeholder="https://your-computer-address" aria-label="Computer address"></div>
+  <div class="row"><input id="key" type="password" placeholder="Key shown on your computer" aria-label="Key"><button id="connect">Connect</button></div>
+</details>
+<div id="grid"></div>
+<details><summary>Activity</summary><pre id="log"></pre></details>
+<details id="modelBox"><summary>Downloaded models</summary><div id="models"></div></details>
+<div id="bar">
+  <p id="question">Connect to your computer to start.</p>
+  <div class="row"><input id="text" aria-labelledby="question" autocomplete="off"><button id="send" disabled>Send</button></div>
+  <div class="row"><button id="stop" hidden>Stop model</button></div>
+</div>
+<div id="view" hidden><img alt="Full size picture"></div>
+<script>
+const $ = id => document.getElementById(id);
+const store = { get(k){try{return localStorage.getItem(k)||""}catch{return ""}}, set(k,v){try{localStorage.setItem(k,v)}catch{}} };
+$("url").value = store.get("url");
+$("key").value = store.get("key");
+let base = "", key = "", timer, shown = "";
+
+async function api(path, body) {
+  const r = await fetch(base + "/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { "X-Key": key, ...(body && { "Content-Type": "application/json" }) },
+    body: body && JSON.stringify(body)
+  });
+  if (!r.ok) throw new Error(r.status === 401 ? "That key is wrong." : "The computer refused that.");
+  return path === "state" || path === "models" ? r.json() : null;
+}
+const imageUrl = n => `${base}/img/${encodeURIComponent(n)}?k=${encodeURIComponent(key)}`;
+
+async function poll() {
+  clearTimeout(timer);
+  try {
+    const s = await api("state");
+    const q = s.question, ready = q.startsWith("Prompt");
+    $("setup").open = false;
+    $("status").textContent = !s.running ? "Connected. No model loaded." : ready ? "Ready." : q ? "Your computer has a question." : "Working…";
+    $("question").textContent = !s.running ? "Paste a Hugging Face model link" : ready ? "Describe a picture" : q || "Please wait…";
+    $("text").type = /token/i.test(q) ? "password" : "text";
+    $("send").textContent = !s.running ? "Load model" : ready ? "Generate" : "Answer";
+    $("send").disabled = s.running && !q;
+    $("stop").hidden = !s.running;
+    if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
+    if (s.images.join() !== shown) {
+      shown = s.images.join();
+      $("grid").replaceChildren(...s.images.map(n => {
+        const img = new Image();
+        img.src = imageUrl(n); img.alt = "Generated picture"; img.loading = "lazy";
+        img.onclick = () => { $("view").firstElementChild.src = img.src; $("view").hidden = false; };
+        return img;
+      }));
+    }
+  } catch (e) {
+    $("status").textContent = e instanceof TypeError ? "Can't reach your computer. Check the address and that both programs are running." : e.message;
+    $("setup").open = true;
+    $("send").disabled = true;
+  }
+  timer = setTimeout(poll, 1500);
+}
+
+function connect() {
+  base = $("url").value.trim().replace(/\/+$/, "");
+  key = $("key").value.trim();
+  if (!base || !key) return;
+  store.set("url", base); store.set("key", key);
+  shown = "";
+  poll();
+}
+async function send() {
+  const value = $("text").value.trim();
+  if (!value || $("send").disabled) return;
+  $("send").disabled = true;
+  try { await api("send", { value }); $("text").value = ""; } catch (e) { alert(e.message); }
+  poll();
+}
+async function loadModels() {
+  if (!base) return;
+  try {
+    const list = await api("models");
+    $("models").replaceChildren(...list.map(m => {
+      const row = document.createElement("div"), label = document.createElement("span"), del = document.createElement("button");
+      row.className = "row model";
+      label.textContent = `${m.name} (${m.gb.toFixed(1)} GB)`;
+      del.textContent = "Delete";
+      del.onclick = async () => {
+        if (!confirm(`Permanently delete ${m.name}?`)) return;
+        try { await api("delete", { value: m.id }); } catch { alert("Couldn't delete. Stop the model first."); }
+        loadModels();
+      };
+      row.append(label, del);
+      return row;
+    }));
+    if (!list.length) $("models").textContent = "No models downloaded yet.";
+  } catch (e) { $("models").textContent = "Couldn't load the list."; }
+}
+$("connect").onclick = connect;
+$("send").onclick = send;
+$("text").onkeydown = e => { if (e.key === "Enter") send(); };
+$("stop").onclick = () => api("stop", {}).then(poll);
+$("view").onclick = () => $("view").hidden = true;
+$("modelBox").ontoggle = () => { if ($("modelBox").open) loadModels(); };
+connect();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+</script>
+</body>
+</html>
