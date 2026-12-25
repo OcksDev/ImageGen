@@ -34,6 +34,7 @@ body{padding-bottom:30px}
 /* iPhone zooms into any field with text under 16px. */
 input,textarea{font-size:16px}
 hr{border:0;border-top:1px solid var(--dim);margin:22px 0}
+#prompt{margin-top:16px}
 </style>
 </head>
 <body>
@@ -137,7 +138,7 @@ function show(id) {
   scrollTo(0, 0);
 }
 // A preset is a model plus the choices made while loading it. Saved on this phone.
-let answers = [], replay = [], question = "";
+let answers = [], replay = [], question = "", queued = null, fromPreset = false;
 try { const last = JSON.parse(store.get("session")); chosen = last.chosen; answers = last.answers; } catch {}
 function remember(step) {
   if (step) answers.push(step);
@@ -200,15 +201,33 @@ function render(s) {
   if (!s.running) {
     const error = s.log.match(/(Couldn't load|Stopped:|This .*supported).*/);
     $("status").textContent = error ? error[0] : "Connected.";
-    batch = null;
+    batch = queued = null;
+    drawResults();
     show("s1");
   } else if (loaded) {
     show("s3");
+    $("savePreset").disabled = false;
+    // A request made while loading goes out as soon as the model is ready.
+    if (ready && queued) {
+      const request = queued;
+      queued = null;
+      $("go").disabled = true;
+      send(request);
+      return;
+    }
     if (ready && batch && s.images.every(n => files.get(n))) batch.done = true;
     $("go").disabled = !ready;
     $("status").textContent = ready ? "Ready." : "Generating…";
     drawResults();
     drawProgress(s.log);
+  } else if (!q && (fromPreset || answers.length || /Fetching \d+ files|Loading pipeline|Loading checkpoint|Graphics card:|%\|/.test(s.log))) {
+    // Nothing left to choose, so the prompt can be written while the model loads.
+    show("s3");
+    $("savePreset").disabled = true;
+    $("go").disabled = !!queued;
+    $("status").textContent = queued ? "Queued. Starts when the model has loaded." : "Loading the model. You can write your prompt now.";
+    drawResults();
+    for (const label of document.querySelectorAll(".wait span")) label.textContent = "Waiting for the model…";
   } else {
     show("s2");
     const picking = q.startsWith("Which file");
@@ -309,6 +328,8 @@ function start(name, steps = []) {
   if (!name) return;
   chosen = name; loaded = false;
   answers = []; replay = [...steps];
+  fromPreset = steps.length > 0; queued = batch = null;
+  drawResults();
   remember();
   $("heading2").textContent = "Loading " + name + "…";
   $("files").replaceChildren(); $("files").dataset.list = "";
@@ -350,7 +371,8 @@ $("reply").onclick = () => { const v = $("answer").value.trim(); if (v) { if ($(
 for (const b of document.querySelectorAll("[data-back]")) b.onclick = async () => {
   epoch++;
   try { await api("stop", {}); } catch {}
-  loaded = false; batch = null; replay = [];
+  loaded = false; batch = queued = null; replay = [];
+  drawResults();
   poll();
 };
 $("savePreset").onclick = () => {
@@ -381,6 +403,11 @@ $("go").onclick = () => {
   batch = { count, done: false };
   $("go").disabled = true;
   drawResults();
+  if (!loaded) {
+    queued = JSON.stringify(request);
+    $("status").textContent = "Queued. Starts when the model has loaded.";
+    return;
+  }
   send(JSON.stringify(request));
 };
 connect();

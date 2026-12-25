@@ -414,13 +414,28 @@ while True:
             extra["guidance_scale"] = float(request["guidance"])
         count = max(1, int(request.get("images") or option("IMAGES")))
         first_seed = int(request.get("seed") or option("SEED"))
+        variance = min(10.0, max(0.0, float(request.get("variance") or 0)))
     except ValueError as error:
         print("Generation failed:", error)
         continue
     for number in range(count):
         seed = time.time_ns() % 2**32 if first_seed < 0 else first_seed + number
         path = os.path.join(folder, f"image_{time.time_ns()}.png")
+        hooks = []
         try:
+            if variance > 0:
+                # Add seeded noise to the prompt's word embeddings, so each picture reads it differently.
+                noise_source = torch.Generator("cpu").manual_seed(seed)
+                def jitter(module, inputs, output):
+                    noise = torch.randn(output.shape, generator=noise_source).to(output.device)
+                    spread = output.detach().float().std()
+                    return (output.float() + noise * spread * variance * 0.05).to(output.dtype)
+                for part in ("text_encoder", "text_encoder_2", "text_encoder_3"):
+                    encoder = getattr(pipe, part, None)
+                    if encoder is not None and hasattr(encoder, "get_input_embeddings"):
+                        hooks.append(encoder.get_input_embeddings().register_forward_hook(jitter))
+                if not hooks:
+                    print("Variance isn't supported by this model.")
             start_timer()
             image = pipe(prompt=prompt, generator=torch.Generator("cpu").manual_seed(seed),
                          **extra).images[0]
@@ -430,3 +445,6 @@ while True:
             print(f"Saved (seed {seed}):", os.path.abspath(path))
         except Exception as error:
             print("Generation failed:", error)
+        finally:
+            for hook in hooks:
+                hook.remove()
