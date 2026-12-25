@@ -33,8 +33,7 @@ details{margin:12px 0}
 <p id="status" role="status">Not connected.</p>
 <details id="setup" open>
   <summary>Connection</summary>
-  <div class="row"><input id="url" type="url" placeholder="https://your-computer-address" aria-label="Computer address"></div>
-  <div class="row"><input id="key" type="password" placeholder="Key shown on your computer" aria-label="Key"><button id="connect">Connect</button></div>
+  <div class="row"><input id="key" type="password" placeholder="Sync key from your computer" aria-label="Sync key"><button id="connect">Connect</button></div>
 </details>
 <div id="grid"></div>
 <details><summary>Activity</summary><pre id="log"></pre></details>
@@ -48,24 +47,50 @@ details{margin:12px 0}
 <script>
 const $ = id => document.getElementById(id);
 const store = { get(k){try{return localStorage.getItem(k)||""}catch{return ""}}, set(k,v){try{localStorage.setItem(k,v)}catch{}} };
-$("url").value = store.get("url");
 $("key").value = store.get("key");
-let base = "", key = "", timer, shown = "";
+let base = "", key = "", timer, shown = "", km;
+
+const utf8 = new TextEncoder();
+const sha = async t => new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(t)));
+const hex = a => [...a].map(x => x.toString(16).padStart(2, "0")).join("");
+async function keyMaterial(k) {
+  const part = p => sha(`darkroom/${p}/${k}`);
+  return {
+    topic: "darkroom-" + hex(await part("topic")).slice(0, 40),
+    aes: await crypto.subtle.importKey("raw", await part("aes"), "AES-GCM", false, ["decrypt"]),
+    token: hex(await part("api"))
+  };
+}
+// Finds the newest address your computer left in the mailbox (they're refreshed every 10 minutes).
+async function discover() {
+  const r = await fetch(`https://ntfy.envs.net/${km.topic}/json?poll=1&since=30m`, { cache: "no-store" });
+  if (!r.ok) throw new Error("The mailbox service is busy. Retrying…");
+  for (const line of (await r.text()).trim().split("\n").reverse()) {
+    try {
+      const m = JSON.parse(line);
+      const a = Uint8Array.from(atob(m.message), c => c.charCodeAt(0));
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: a.subarray(0, 12) }, km.aes, a.subarray(12));
+      return JSON.parse(new TextDecoder().decode(plain)).u;
+    } catch {}
+  }
+  throw new Error("Computer not found. Check that MobileServer is running and the key matches.");
+}
 
 async function api(path, body) {
   const r = await fetch(base + "/api/" + path, {
     method: body ? "POST" : "GET",
-    headers: { "X-Key": key, ...(body && { "Content-Type": "application/json" }) },
+    headers: { "X-Key": km.token, ...(body && { "Content-Type": "application/json" }) },
     body: body && JSON.stringify(body)
   });
   if (!r.ok) throw new Error(r.status === 401 ? "That key is wrong." : "The computer refused that.");
   return path === "state" || path === "models" ? r.json() : null;
 }
-const imageUrl = n => `${base}/img/${encodeURIComponent(n)}?k=${encodeURIComponent(key)}`;
+const imageUrl = n => `${base}/img/${encodeURIComponent(n)}?k=${km.token}`;
 
 async function poll() {
   clearTimeout(timer);
   try {
+    if (!base) base = await discover();
     const s = await api("state");
     const q = s.question, ready = q.startsWith("Prompt");
     $("setup").open = false;
@@ -86,19 +111,21 @@ async function poll() {
       }));
     }
   } catch (e) {
-    $("status").textContent = e instanceof TypeError ? "Can't reach your computer. Check the address and that both programs are running." : e.message;
+    $("status").textContent = e instanceof TypeError ? "Can't reach your computer. Looking for it again…" : e.message;
+    if (e instanceof TypeError) base = "";
     $("setup").open = true;
     $("send").disabled = true;
   }
-  timer = setTimeout(poll, 1500);
+  timer = setTimeout(poll, base ? 1500 : 10000);
 }
 
-function connect() {
-  base = $("url").value.trim().replace(/\/+$/, "");
-  key = $("key").value.trim();
-  if (!base || !key) return;
-  store.set("url", base); store.set("key", key);
-  shown = "";
+async function connect() {
+  key = $("key").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (key.length !== 20) { if (key) $("status").textContent = "The sync key has 20 characters."; return; }
+  store.set("key", key);
+  km = await keyMaterial(key);
+  base = ""; shown = "";
+  $("status").textContent = "Looking for your computer…";
   poll();
 }
 async function send() {

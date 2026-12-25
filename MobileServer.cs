@@ -4,15 +4,26 @@
 #:property PublishAot=false
 
 using System.Diagnostics;
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Text;
 
 if (!File.Exists("TextToImage.cs")) { Console.WriteLine("Run this from the folder that has TextToImage.cs."); return; }
 
-if (!File.Exists("mobile-key.txt"))
-    File.WriteAllText("mobile-key.txt", Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLower());
-string key = File.ReadAllText("mobile-key.txt").Trim();
-
+// The sync key is all the phone needs. It never leaves your two devices.
+const string Chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+string key = File.Exists("mobile-key.txt") ? File.ReadAllText("mobile-key.txt").Trim() : "";
+if (key.Length != 20 || key.Any(c => !Chars.Contains(c)))
+    File.WriteAllText("mobile-key.txt", key = RandomNumberGenerator.GetString(Chars, 20));
+byte[] Hash(string purpose) => SHA256.HashData(Encoding.UTF8.GetBytes($"darkroom/{purpose}/{key}"));
+string topic = "darkroom-" + Convert.ToHexString(Hash("topic"))[..40].ToLower();
+byte[] secret = Hash("aes");
+string token = Convert.ToHexString(Hash("api")).ToLower();
+Process? tunnel = null;
 Process? proc = null;
 var log = new StringBuilder();
 string tail = "";            // end of normal output, used to spot questions
@@ -27,7 +38,7 @@ app.UseCors(p => p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
 app.Use(async (c, next) =>
 {
     string given = c.Request.Headers["X-Key"].FirstOrDefault() ?? c.Request.Query["k"].ToString();
-    if (c.Request.Method != "OPTIONS" && given != key) { c.Response.StatusCode = 401; return; }
+    if (c.Request.Method != "OPTIONS" && given != token) { c.Response.StatusCode = 401; return; }
     await next();
 });
 
@@ -126,7 +137,74 @@ async Task Pump(StreamReader reader, bool normal)
         }
 }
 
-Console.WriteLine($"\nYour key: {key}\nListening on http://localhost:5123 (keep this window open)");
+string cloudflared = await GetCloudflared();
+app.Lifetime.ApplicationStopping.Register(() => { if (tunnel is { HasExited: false }) tunnel.Kill(); });
+_ = Announce();
+Console.WriteLine($"\nYour sync key: {string.Join('-', key.Chunk(4).Select(c => new string(c)))}\nType it on your phone once. Keep this window open.");
 app.Run("http://localhost:5123");
+
+// Downloads Cloudflare's tunnel program into ./tools if it isn't there yet.
+static async Task<string> GetCloudflared()
+{
+    bool windows = OperatingSystem.IsWindows(), mac = OperatingSystem.IsMacOS();
+    string exe = Path.GetFullPath(Path.Combine("tools", windows ? "cloudflared.exe" : "cloudflared"));
+    if (File.Exists(exe)) return exe;
+    string cpu = RuntimeInformation.OSArchitecture == Architecture.Arm64 && !windows ? "arm64" : "amd64";
+    string asset = windows ? $"cloudflared-windows-{cpu}.exe" : mac ? $"cloudflared-darwin-{cpu}.tgz" : $"cloudflared-linux-{cpu}";
+    Console.WriteLine("Downloading the tunnel program (cloudflared)...");
+    Directory.CreateDirectory("tools");
+    using var http = new HttpClient();
+    byte[] data = await http.GetByteArrayAsync($"https://github.com/cloudflare/cloudflared/releases/latest/download/{asset}");
+    if (mac)
+    {
+        using var gzip = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+        TarFile.ExtractToDirectory(gzip, "tools", overwriteFiles: true);
+    }
+    else File.WriteAllBytes(exe, data);
+    if (!windows) File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    return exe;
+}
+
+// Opens the tunnel and leaves its current address, encrypted, in a mailbox on ntfy.envs.net.
+async Task Announce()
+{
+    using var http = new HttpClient();
+    string url = "";
+    while (true)
+    {
+        if (tunnel is null or { HasExited: true })
+        {
+            url = "";
+            var info = new ProcessStartInfo(cloudflared, ["tunnel", "--url", "http://localhost:5123"])
+                { RedirectStandardError = true, RedirectStandardOutput = true };
+            tunnel = Process.Start(info)!;
+            DataReceivedEventHandler find = (_, e) =>
+            {
+                var match = Regex.Match(e.Data ?? "", @"https://[a-z0-9]+(-[a-z0-9]+)+\.trycloudflare\.com");
+                if (match.Success) url = match.Value;
+            };
+            tunnel.ErrorDataReceived += find;
+            tunnel.OutputDataReceived += find;
+            tunnel.BeginErrorReadLine();
+            tunnel.BeginOutputReadLine();
+            for (int i = 0; i < 60 && url == ""; i++) await Task.Delay(1000);
+        }
+        bool sent = false;
+        if (url != "")
+            try
+            {
+                byte[] plain = JsonSerializer.SerializeToUtf8Bytes(new { u = url });
+                byte[] iv = RandomNumberGenerator.GetBytes(12), sealedText = new byte[plain.Length], tag = new byte[16];
+                using var aes = new AesGcm(secret, 16);
+                aes.Encrypt(iv, plain, sealedText, tag);
+                string body = Convert.ToBase64String([.. iv, .. sealedText, .. tag]);
+                var reply = await http.PostAsync("https://ntfy.envs.net/" + topic, new StringContent(body));
+                sent = reply.IsSuccessStatusCode;
+                if (sent) Console.WriteLine($"[{DateTime.Now:t}] Phone can connect.");
+            }
+            catch (HttpRequestException ex) { Console.WriteLine("Couldn't reach ntfy.envs.net: " + ex.Message); }
+        await Task.Delay(TimeSpan.FromMinutes(sent ? 10 : 1));
+    }
+}
 
 record Msg(string? Value);
