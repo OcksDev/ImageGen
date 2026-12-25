@@ -388,7 +388,8 @@ for key in ("width", "height"):
 if float(option("GUIDANCE")) >= 0:
     settings["guidance_scale"] = float(option("GUIDANCE"))
 
-folder = option("OUTPUT_FOLDER") or "outputs"
+# The phone app uses a temporary folder and empties it as pictures arrive.
+folder = os.environ.get("DARKROOM_FOLDER") or option("OUTPUT_FOLDER") or "outputs"
 os.makedirs(folder, exist_ok=True)
 while True:
     prompt = input("\nPrompt (blank to quit): ").strip()

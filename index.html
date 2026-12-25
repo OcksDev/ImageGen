@@ -24,7 +24,8 @@ textarea{font:inherit;width:100%;min-height:150px;padding:12px;border-radius:8px
 .wide{width:100%}
 #results img,.wait{width:100%;display:block;margin-top:10px;border-radius:4px}
 .wait{aspect-ratio:1;background:var(--card);color:var(--dim);display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center}
-.wait progress{width:70%;accent-color:var(--safe)}
+.track{width:70%;height:12px;border-radius:6px;border:1px solid var(--dim);overflow:hidden}
+.fill{height:100%;width:0;background:var(--safe)}
 pre{white-space:pre-wrap;word-break:break-word;font-size:12px;max-height:240px;overflow:auto;background:var(--card);padding:10px}
 details{margin:12px 0}
 body{padding-bottom:30px}
@@ -213,33 +214,38 @@ function picture({ file, url }) {
   };
   return img;
 }
-function placeholder(failed) {
-  const box = el("div", "wait");
-  if (failed) box.textContent = "Failed. See Activity.";
-  else {
-    const bar = document.createElement("progress");
-    bar.max = 100; bar.value = 0;
-    box.append(bar, el("span", "", "Loading…"));
-  }
+function placeholder() {
+  const box = el("div", "wait"), track = el("div", "track");
+  track.append(el("div", "fill"));
+  box.append(track, el("span", "", "Loading…"));
   return box;
 }
+// Adds to the list without rebuilding it: each new picture takes the topmost empty box.
 function drawResults() {
-  const got = [...files.keys()].sort().map(n => files.get(n)).filter(Boolean);
-  const waiting = batch ? Math.max(0, batch.count - got.length) : 0;
-  const signature = [got.length, waiting, batch?.done].join();
-  if (signature === shown) return;
-  shown = signature;
-  $("results").replaceChildren(...got.map(picture),
-    ...Array.from({ length: waiting }, () => placeholder(batch.done)));
+  const list = $("results");
+  const names = [...files.keys()].sort().filter(n => files.get(n));
+  for (const name of names) {
+    if (list.querySelector(`[data-name="${name}"]`)) continue;
+    const img = picture(files.get(name));
+    img.dataset.name = name;
+    const slot = list.querySelector(".wait");
+    if (slot) slot.replaceWith(img); else list.append(img);
+  }
+  const waiting = batch ? Math.max(0, batch.count - names.length) : 0;
+  const boxes = [...list.querySelectorAll(".wait")];
+  boxes.splice(waiting).forEach(b => b.remove());
+  for (let i = boxes.length; i < waiting; i++) list.append(placeholder());
+  if (batch?.done) for (const b of list.querySelectorAll(".wait")) b.textContent = "Failed. See Activity.";
 }
 // The percentage comes from the generator's own progress line.
 function drawProgress(log) {
-  const box = document.querySelector(".wait"), bar = box?.querySelector("progress");
-  if (!bar) return;
+  const box = document.querySelector(".wait"), fill = box?.querySelector(".fill");
+  if (!fill) return;
   const from = Math.max(...["Saved (seed", '{"prompt"', "Generation failed"].map(t => log.lastIndexOf(t)), 0);
   const last = [...log.slice(from).matchAll(/(\d+)%\|/g)].pop();
-  bar.value = last ? Number(last[1]) : 0;
-  box.querySelector("span").textContent = !last ? "Starting…" : bar.value < 100 ? bar.value + "%" : "Finishing…";
+  const percent = last ? Number(last[1]) : 0;
+  fill.style.width = percent + "%";
+  box.querySelector("span").textContent = !last ? "Starting…" : percent < 100 ? percent + "%" : "Finishing…";
 }
 
 async function send(value) {
@@ -300,7 +306,8 @@ $("go").onclick = () => {
   const count = Math.min(20, Math.max(1, parseInt(request.images) || 1));
   request.images = String(count);
   for (const picture of files.values()) if (picture) URL.revokeObjectURL(picture.url);
-  files = new Map(); shown = "";
+  files = new Map();
+  $("results").replaceChildren();
   batch = { count, done: false };
   $("go").disabled = true;
   drawResults();
