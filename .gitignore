@@ -370,6 +370,7 @@ models/
 env/
 tools/
 outputs/
+phone-temp/
 
 # BeatPulse healthcheck temp database
 healthchecksdb
