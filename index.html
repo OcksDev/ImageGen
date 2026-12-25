@@ -23,6 +23,7 @@ textarea{font:inherit;width:100%;min-height:150px;padding:12px;border-radius:8px
 .fields label{color:var(--dim);font-size:14px}
 .wide{width:100%}
 #results img,.wait{width:100%;display:block;margin-top:10px;border-radius:4px}
+#results img{height:auto}
 .wait{aspect-ratio:1;background:var(--card);color:var(--dim);display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center}
 .track{width:70%;height:12px;border-radius:6px;border:1px solid var(--dim);overflow:hidden}
 .fill{height:100%;width:0;background:var(--safe)}
@@ -198,7 +199,12 @@ async function receive(name) {
     const r = await fetch(imageUrl(name));
     if (!r.ok) throw new Error();
     const blob = await r.blob();
-    store.set(name, { file: new File([blob], name, { type: "image/png" }), url: URL.createObjectURL(blob) });
+    const item = { file: new File([blob], name, { type: "image/png" }), url: URL.createObjectURL(blob) };
+    // Decode first, so the picture has its full height the moment it replaces the loading box.
+    item.img = picture(item);
+    await item.img.decode().catch(() => {});
+    if (item.img.naturalWidth) { item.img.width = item.img.naturalWidth; item.img.height = item.img.naturalHeight; }
+    store.set(name, item);
     await api("received", { value: name });
     drawResults();
   } catch { if (!store.get(name)) store.delete(name); }
@@ -229,7 +235,7 @@ function drawResults() {
   const names = [...files.keys()].sort().filter(n => files.get(n));
   for (const name of names) {
     if (list.querySelector(`[data-name="${name}"]`)) continue;
-    const img = picture(files.get(name));
+    const { img } = files.get(name);
     img.dataset.name = name;
     const slot = list.querySelector(".wait");
     if (slot) slot.replaceWith(img); else list.append(img);
