@@ -24,6 +24,15 @@ string topic = "darkroom-" + Convert.ToHexString(Hash("topic"))[..40].ToLower();
 byte[] secret = Hash("aes");
 string token = Convert.ToHexString(Hash("api")).ToLower();
 Process? tunnel = null;
+// Pictures wait here only until the phone has them.
+string temp = Path.GetFullPath("phone-temp");
+void EmptyTemp()
+{
+    Directory.CreateDirectory(temp);
+    foreach (string f in Directory.GetFiles(temp))
+        try { File.Delete(f); } catch (IOException) { }
+}
+EmptyTemp();
 Process? proc = null;
 var log = new StringBuilder();
 string tail = "";            // end of normal output, used to spot questions
@@ -49,10 +58,7 @@ app.MapGet("/api/state", () =>
     lock (gate)
     {
         bool asking = Running() && (tail.EndsWith(": ") || tail.EndsWith("? "));
-        var images = Directory.Exists("outputs")
-            ? new DirectoryInfo("outputs").GetFiles("*.png").OrderByDescending(f => f.LastWriteTimeUtc)
-                .Take(60).Select(f => f.Name).ToArray()
-            : [];
+        var images = new DirectoryInfo(temp).GetFiles("*.png").Select(f => f.Name).Order().ToArray();
         return new { running = Running(), question = asking ? tail.Split('\n')[^1] : "", log = log.ToString(), images };
     }
 });
@@ -73,10 +79,12 @@ app.MapPost("/api/send", (Msg m) =>
             };
             info.Environment["PYTHONUNBUFFERED"] = "1";
             info.Environment["PYTHONUTF8"] = "1";
+            info.Environment["DARKROOM_FOLDER"] = temp;
             proc = Process.Start(info)!;
             _ = Pump(proc.StandardOutput, true);
             _ = Pump(proc.StandardError, false);
         }
+        if (text.StartsWith("{")) EmptyTemp();
         tail = "";
         log.Append(text.StartsWith("hf_") ? "(token sent)" : text).Append('\n');
         proc!.StandardInput.WriteLine(text);
@@ -89,8 +97,14 @@ app.MapPost("/api/stop", () => { if (Running()) proc!.Kill(entireProcessTree: tr
 
 app.MapGet("/img/{name}", (string name) =>
 {
-    string path = Path.GetFullPath(Path.Combine("outputs", Path.GetFileName(name)));
+    string path = Path.GetFullPath(Path.Combine(temp, Path.GetFileName(name)));
     return name.EndsWith(".png") && File.Exists(path) ? Results.File(path, "image/png") : Results.NotFound();
+});
+
+app.MapPost("/api/received", (Msg m) =>
+{
+    try { File.Delete(Path.Combine(temp, Path.GetFileName(m.Value ?? ""))); } catch (IOException) { }
+    return Results.Ok();
 });
 
 IEnumerable<DirectoryInfo> Models() =>
@@ -138,7 +152,7 @@ async Task Pump(StreamReader reader, bool normal)
 }
 
 string cloudflared = await GetCloudflared();
-app.Lifetime.ApplicationStopping.Register(() => { if (tunnel is { HasExited: false }) tunnel.Kill(); });
+app.Lifetime.ApplicationStopping.Register(() => { EmptyTemp(); if (tunnel is { HasExited: false }) tunnel.Kill(); });
 _ = Announce();
 Console.WriteLine($"\nYour sync key: {string.Join('-', key.Chunk(4).Select(c => new string(c)))}\nType it on your phone once. Keep this window open.");
 app.Run("http://localhost:5123");

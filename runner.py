@@ -394,14 +394,38 @@ while True:
     prompt = input("\nPrompt (blank to quit): ").strip()
     if not prompt:
         break
-    for number in range(max(1, int(option("IMAGES")))):
-        seed = int(option("SEED"))
-        seed = time.time_ns() % 2**32 if seed < 0 else seed + number
+    # The phone app sends the prompt and its settings together as JSON.
+    request = {}
+    if prompt.startswith("{"):
+        try:
+            request = json.loads(prompt)
+            prompt = request["prompt"]
+        except (ValueError, KeyError):
+            request = {}
+    extra = dict(settings)
+    try:
+        for key, name in (("width", "width"), ("height", "height"), ("num_inference_steps", "steps")):
+            if request.get(name):
+                extra[key] = int(request[name])
+                if key != "num_inference_steps":
+                    extra[key] = max(16, extra[key] // 16 * 16)
+        if request.get("guidance"):
+            extra["guidance_scale"] = float(request["guidance"])
+        count = max(1, int(request.get("images") or option("IMAGES")))
+        first_seed = int(request.get("seed") or option("SEED"))
+    except ValueError as error:
+        print("Generation failed:", error)
+        continue
+    for number in range(count):
+        seed = time.time_ns() % 2**32 if first_seed < 0 else first_seed + number
         path = os.path.join(folder, f"image_{time.time_ns()}.png")
         try:
             start_timer()
-            pipe(prompt=prompt, generator=torch.Generator("cpu").manual_seed(seed),
-                 **settings).images[0].save(path)
+            image = pipe(prompt=prompt, generator=torch.Generator("cpu").manual_seed(seed),
+                         **extra).images[0]
+            # Rename when finished, so the phone never sees half a picture.
+            image.save(path + ".tmp", format="PNG")
+            os.replace(path + ".tmp", path)
             print(f"Saved (seed {seed}):", os.path.abspath(path))
         except Exception as error:
             print("Generation failed:", error)

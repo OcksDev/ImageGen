@@ -23,12 +23,11 @@ textarea{font:inherit;width:100%;min-height:150px;padding:12px;border-radius:8px
 .fields label{color:var(--dim);font-size:14px}
 .wide{width:100%}
 #results img,.wait{width:100%;display:block;margin-top:10px;border-radius:4px}
-.wait{aspect-ratio:1;background:var(--card);color:var(--dim);display:grid;place-items:center}
+.wait{aspect-ratio:1;background:var(--card);color:var(--dim);display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center}
+.wait progress{width:70%;accent-color:var(--safe)}
 pre{white-space:pre-wrap;word-break:break-word;font-size:12px;max-height:240px;overflow:auto;background:var(--card);padding:10px}
 details{margin:12px 0}
 body{padding-bottom:30px}
-#view{position:fixed;inset:0;background:#000;display:flex;align-items:center;justify-content:center}
-#view img{max-width:100%;max-height:100%}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -70,14 +69,13 @@ body{padding-bottom:30px}
   <div id="results"></div>
 </section>
 
-<details><summary>Activity</summary><pre id="log"></pre></details>
-<div id="view" hidden><img alt="Full size picture"></div>
+<details id="activity"><summary>Activity</summary><pre id="log"></pre></details>
 <script>
 const $ = id => document.getElementById(id);
 const store = { get(k){try{return localStorage.getItem(k)||""}catch{return ""}}, set(k,v){try{localStorage.setItem(k,v)}catch{}} };
 $("key").value = store.get("key");
 let base = "", key = "", km, timer, epoch = 0;
-let screen = "", loaded = false, batch = null, images = [], shown = "", listed = false, chosen = "";
+let screen = "", loaded = false, batch = null, files = new Map(), shown = "", listed = false, chosen = "";
 
 const utf8 = new TextEncoder();
 const sha = async t => new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(t)));
@@ -119,6 +117,7 @@ const imageUrl = n => `${base}/img/${encodeURIComponent(n)}?k=${km.token}`;
 function show(id) {
   if (screen === id) return;
   screen = id;
+  $("activity").open = false;
   for (const s of ["s1", "s2", "s3"]) $(s).hidden = s !== id;
   if (id === "s1") loadModels();
   scrollTo(0, 0);
@@ -151,7 +150,7 @@ function render(s) {
   $("setup").open = false;
   if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
   loaded = s.running && (loaded || ready || s.log.includes("Prompt (blank to quit):"));
-  images = s.images;
+  s.images.forEach(receive);
   if (!s.running) {
     const error = s.log.match(/(Couldn't load|Stopped:|This .*supported).*/);
     $("status").textContent = error ? error[0] : "Connected.";
@@ -159,10 +158,11 @@ function render(s) {
     show("s1");
   } else if (loaded) {
     show("s3");
-    if (ready && batch) batch.done = true;
+    if (ready && batch && s.images.every(n => files.get(n))) batch.done = true;
     $("go").disabled = !ready;
     $("status").textContent = ready ? "Ready." : "Generating…";
     drawResults();
+    drawProgress(s.log);
   } else {
     show("s2");
     const picking = q.startsWith("Which file");
@@ -184,23 +184,62 @@ function render(s) {
   }
 }
 
-function picture(name) {
+// Fetches a picture, keeps it on the phone, then has the computer delete its copy.
+async function receive(name) {
+  const store = files;
+  if (store.get(name)) return api("received", { value: name }).catch(() => {});
+  if (store.has(name)) return;
+  store.set(name, null);
+  try {
+    const r = await fetch(imageUrl(name));
+    if (!r.ok) throw new Error();
+    const blob = await r.blob();
+    store.set(name, { file: new File([blob], name, { type: "image/png" }), url: URL.createObjectURL(blob) });
+    await api("received", { value: name });
+    drawResults();
+  } catch { if (!store.get(name)) store.delete(name); }
+}
+function picture({ file, url }) {
   const img = new Image();
-  img.src = imageUrl(name); img.alt = "Generated picture"; img.loading = "lazy";
-  img.onclick = () => { $("view").firstElementChild.src = img.src; $("view").hidden = false; };
+  img.src = url; img.alt = "Generated picture. Tap to save.";
+  img.onclick = async () => {
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); }
+      catch (e) { if (e.name !== "AbortError") alert("Couldn't open the menu. Press and hold the picture instead."); }
+    } else {
+      const link = document.createElement("a");
+      link.href = url; link.download = file.name; link.click();
+    }
+  };
   return img;
 }
+function placeholder(failed) {
+  const box = el("div", "wait");
+  if (failed) box.textContent = "Failed. See Activity.";
+  else {
+    const bar = document.createElement("progress");
+    bar.max = 100; bar.value = 0;
+    box.append(bar, el("span", "", "Loading…"));
+  }
+  return box;
+}
 function drawResults() {
-  const fresh = batch ? images.filter(n => !batch.before.has(n)).reverse() : [];
-  const waiting = batch ? Math.max(0, batch.count - fresh.length) : 0;
-  const older = images.filter(n => !fresh.includes(n));
-  const signature = [base, ...images, waiting, batch?.done].join();
+  const got = [...files.keys()].sort().map(n => files.get(n)).filter(Boolean);
+  const waiting = batch ? Math.max(0, batch.count - got.length) : 0;
+  const signature = [got.length, waiting, batch?.done].join();
   if (signature === shown) return;
   shown = signature;
-  $("results").replaceChildren(
-    ...fresh.map(picture),
-    ...Array.from({ length: waiting }, () => el("div", "wait", batch.done ? "Failed. See Activity." : "Loading…")),
-    ...older.map(picture));
+  $("results").replaceChildren(...got.map(picture),
+    ...Array.from({ length: waiting }, () => placeholder(batch.done)));
+}
+// The percentage comes from the generator's own progress line.
+function drawProgress(log) {
+  const box = document.querySelector(".wait"), bar = box?.querySelector("progress");
+  if (!bar) return;
+  const from = Math.max(...["Saved (seed", '{"prompt"', "Generation failed"].map(t => log.lastIndexOf(t)), 0);
+  const last = [...log.slice(from).matchAll(/(\d+)%\|/g)].pop();
+  bar.value = last ? Number(last[1]) : 0;
+  box.querySelector("span").textContent = !last ? "Starting…" : bar.value < 100 ? bar.value + "%" : "Finishing…";
 }
 
 async function send(value) {
@@ -260,12 +299,13 @@ $("go").onclick = () => {
   for (const id of ["images", "steps", "width", "height", "guidance", "seed"]) request[id] = $(id).value;
   const count = Math.min(20, Math.max(1, parseInt(request.images) || 1));
   request.images = String(count);
-  batch = { before: new Set(images), count, done: false };
+  for (const picture of files.values()) if (picture) URL.revokeObjectURL(picture.url);
+  files = new Map(); shown = "";
+  batch = { count, done: false };
   $("go").disabled = true;
   drawResults();
   send(JSON.stringify(request));
 };
-$("view").onclick = () => $("view").hidden = true;
 connect();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 </script>
