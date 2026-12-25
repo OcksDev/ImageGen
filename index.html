@@ -193,7 +193,8 @@ async function poll() {
 }
 
 function render(s) {
-  const q = s.question, ready = q.startsWith("Prompt");
+  // The computer has already sent the link, so the script's link question is never shown.
+  const q = s.question.startsWith("Hugging Face model link") ? "" : s.question, ready = q.startsWith("Prompt");
   $("setup").open = false;
   if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
   loaded = s.running && (loaded || ready || s.log.includes("Prompt (blank to quit):"));
@@ -231,7 +232,7 @@ function render(s) {
   } else {
     show("s2");
     const picking = q.startsWith("Which file");
-    const names = picking ? [...s.log.matchAll(/^ +(\d+)\. (.+)$/gm)] : [];
+    const names = picking ? [...s.log.matchAll(/(?:^|model link: ) +(\d+)\. (.+)$/gm)] : [];
     question = q;
     if (q && autoAnswer(q, names)) return;
     const signature = names.map(n => n[2]).join();
