@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Darkroom</title>
 <style>
 :root{--bg:#f3eff0;--card:#fff;--ink:#241619;--dim:#75636a;--safe:#b3261e;--on:#fff}
@@ -44,6 +44,11 @@ input,textarea{font-size:16px}
 </details>
 
 <section id="s1" hidden>
+  <div id="presetBox" hidden>
+    <h2>Model Presets</h2>
+    <div id="presets"></div>
+    <hr>
+  </div>
   <h2>Choose a model</h2>
   <div id="models"></div>
   <details><summary>Add a new model</summary>
@@ -60,6 +65,8 @@ input,textarea{font-size:16px}
 
 <section id="s3" hidden>
   <button class="plain" data-back>Change model</button>
+  <button id="savePreset" class="wide">Save Model Preset</button>
+  <div id="presetForm" class="row" hidden><input id="presetName" placeholder="Preset name" aria-label="Preset name"><button id="presetOk">Save</button><button id="presetCancel" class="plain">Cancel</button></div>
   <textarea id="prompt" placeholder="Describe a picture" aria-label="Prompt"></textarea>
   <div class="fields">
     <label>Images per prompt<input id="images" type="number" min="1" max="20" value="1"></label>
@@ -124,9 +131,42 @@ function show(id) {
   screen = id;
   $("activity").open = false;
   for (const s of ["s1", "s2", "s3"]) $(s).hidden = s !== id;
-  if (id === "s1") loadModels();
+  if (id === "s1") { drawPresets(); loadModels(); }
+  $("presetForm").hidden = true;
   scrollTo(0, 0);
 }
+// A preset is a model plus the choices made while loading it. Saved on this phone.
+let answers = [], replay = [], question = "";
+try { const last = JSON.parse(store.get("session")); chosen = last.chosen; answers = last.answers; } catch {}
+function remember(step) {
+  if (step) answers.push(step);
+  store.set("session", JSON.stringify({ chosen, answers }));
+}
+function getPresets() { try { return JSON.parse(store.get("presets")) || []; } catch { return []; } }
+function setPresets(list) { store.set("presets", JSON.stringify(list)); drawPresets(); }
+function drawPresets() {
+  const list = getPresets();
+  $("presetBox").hidden = !list.length;
+  $("presets").replaceChildren(...list.map(p => {
+    const row = el("div", "row"), pick = el("button", "pick", p.name), del = el("button", "plain", "Delete");
+    pick.onclick = () => start(p.model, p.answers);
+    del.onclick = () => { if (confirm(`Delete the preset "${p.name}"?`)) setPresets(getPresets().filter(x => x.name !== p.name)); };
+    row.append(pick, del);
+    return row;
+  }));
+}
+// Answers a loading question the way the preset did. Returns false if it can't.
+function autoAnswer(q, listed) {
+  const i = replay.findIndex(step => step.q === q);
+  if (i < 0) return false;
+  const [step] = replay.splice(i, 1);
+  const value = step.file ? listed.findLast(n => n[2] === step.file)?.[1] : step.text;
+  if (!value) return false;
+  remember(step);
+  send(value);
+  return true;
+}
+
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   e.className = cls; e.textContent = text || "";
@@ -172,12 +212,14 @@ function render(s) {
     show("s2");
     const picking = q.startsWith("Which file");
     const names = picking ? [...s.log.matchAll(/^ +(\d+)\. (.+)$/gm)] : [];
+    question = q;
+    if (q && autoAnswer(q, names)) return;
     const signature = names.map(n => n[2]).join();
     if ($("files").dataset.list !== signature) {
       $("files").dataset.list = signature;
       $("files").replaceChildren(...names.map(([, number, name]) => {
         const row = el("div", "row"), b = el("button", "pick", name);
-        b.onclick = () => { $("files").replaceChildren(); send(number); };
+        b.onclick = () => { $("files").replaceChildren(); remember({ q: question, file: name }); send(number); };
         row.append(b);
         return row;
       }));
@@ -262,9 +304,11 @@ async function send(value) {
   try { await api("send", { value }); } catch (e) { alert("Couldn't send that. Try again."); batch = null; }
   poll();
 }
-function start(name) {
+function start(name, steps = []) {
   if (!name) return;
   chosen = name; loaded = false;
+  answers = []; replay = [...steps];
+  remember();
   $("heading2").textContent = "Loading " + name + "…";
   $("files").replaceChildren(); $("files").dataset.list = "";
   $("answerRow").hidden = true;
@@ -301,12 +345,28 @@ async function connect() {
 }
 $("connect").onclick = connect;
 $("add").onclick = () => start($("link").value.trim());
-$("reply").onclick = () => { const v = $("answer").value.trim(); if (v) { $("answer").value = ""; $("answerRow").hidden = true; send(v); } };
+$("reply").onclick = () => { const v = $("answer").value.trim(); if (v) { if ($("answer").type !== "password") remember({ q: question, text: v }); $("answer").value = ""; $("answerRow").hidden = true; send(v); } };
 for (const b of document.querySelectorAll("[data-back]")) b.onclick = async () => {
   epoch++;
   try { await api("stop", {}); } catch {}
-  loaded = false; batch = null;
+  loaded = false; batch = null; replay = [];
   poll();
+};
+$("savePreset").onclick = () => {
+  $("presetForm").hidden = false;
+  $("presetName").value = "";
+  $("presetName").focus();
+};
+$("presetCancel").onclick = () => $("presetForm").hidden = true;
+$("presetOk").onclick = () => {
+  const name = $("presetName").value.trim();
+  if (!name) return $("presetName").focus();
+  if (!chosen) return alert("Tap Change model and load it again, then save.");
+  const others = getPresets().filter(p => p.name !== name);
+  if (others.length < getPresets().length && !confirm(`Replace the preset "${name}"?`)) return;
+  setPresets([...others, { name, model: chosen, answers }]);
+  $("presetForm").hidden = true;
+  $("status").textContent = "Preset saved.";
 };
 $("go").onclick = () => {
   const request = { prompt: $("prompt").value.trim() };
