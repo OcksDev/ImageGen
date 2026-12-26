@@ -36,6 +36,10 @@ input,textarea{font-size:16px}
 hr{border:0;border-top:1px solid var(--dim);margin:22px 0}
 #prompt{margin-top:16px}
 #shutdown{position:absolute;right:14px;top:calc(env(safe-area-inset-top) + 14px)}
+/* Tablets and desktops: two pictures per row. */
+@media(min-width:700px){
+#results{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;align-items:start}
+}
 </style>
 </head>
 <body>

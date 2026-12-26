@@ -415,12 +415,33 @@ while True:
         count = max(1, int(request.get("images") or option("IMAGES")))
         first_seed = int(request.get("seed") or option("SEED"))
         variance = min(10.0, max(0.0, float(request.get("variance") or 0)))
+        request_id = int(request.get("id") or 0)
     except ValueError as error:
         print("Generation failed:", error)
+        if request.get("id"):
+            print("Finished", request["id"])
         continue
+
+    class Cancelled(Exception):
+        pass
+
+    def check_cancel(*unused):
+        # The server writes the newest request's number here. Newer than ours means stop.
+        if not request_id:
+            return
+        try:
+            with open(os.path.join(folder, "cancel")) as flag:
+                newest = int(flag.read())
+        except (OSError, ValueError):
+            return
+        if newest > request_id:
+            raise Cancelled()
+
+    if request_id:
+        print("Started", request_id)
     for number in range(count):
         seed = time.time_ns() % 2**32 if first_seed < 0 else first_seed + number
-        path = os.path.join(folder, f"image_{time.time_ns()}.png")
+        path = os.path.join(folder, f"image_{request_id}_{time.time_ns()}.png")
         hooks = []
         try:
             if variance > 0:
@@ -436,15 +457,29 @@ while True:
                         hooks.append(encoder.get_input_embeddings().register_forward_hook(jitter))
                 if not hooks:
                     print("Variance isn't supported by this model.")
+            # Checked before every model step, so a new request interrupts right away.
+            for part in ("transformer", "transformer_2", "unet"):
+                model = getattr(pipe, part, None)
+                if hasattr(model, "register_forward_pre_hook"):
+                    hooks.append(model.register_forward_pre_hook(check_cancel))
+            check_cancel()
             start_timer()
             image = pipe(prompt=prompt, generator=torch.Generator("cpu").manual_seed(seed),
                          **extra).images[0]
+            check_cancel()
             # Rename when finished, so the phone never sees half a picture.
             image.save(path + ".tmp", format="PNG")
             os.replace(path + ".tmp", path)
             print(f"Saved (seed {seed}):", os.path.abspath(path))
+        except Cancelled:
+            print("Cancelled for a newer request.")
+            if hasattr(pipe, "maybe_free_model_hooks"):
+                pipe.maybe_free_model_hooks()
+            break
         except Exception as error:
             print("Generation failed:", error)
         finally:
             for hook in hooks:
                 hook.remove()
+    if request_id:
+        print("Finished", request_id)
