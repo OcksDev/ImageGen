@@ -84,7 +84,13 @@ app.MapPost("/api/send", (Msg m) =>
             _ = Pump(proc.StandardOutput, true);
             _ = Pump(proc.StandardError, false);
         }
-        if (text.StartsWith("{")) EmptyTemp();
+        if (text.StartsWith("{"))
+        {
+            EmptyTemp();
+            // Tells a generation that is still running to make way for this one.
+            var id = Regex.Match(text, "\"id\":(\\d+)");
+            if (id.Success) File.WriteAllText(Path.Combine(temp, "cancel"), id.Groups[1].Value);
+        }
         tail = "";
         log.Append(text.StartsWith("hf_") ? "(token sent)" : text).Append('\n');
         proc!.StandardInput.WriteLine(text);
@@ -94,6 +100,13 @@ app.MapPost("/api/send", (Msg m) =>
 });
 
 app.MapPost("/api/stop", () => { if (Running()) proc!.Kill(entireProcessTree: true); return Results.Ok(); });
+
+app.MapPost("/api/shutdown", () =>
+{
+    Console.WriteLine("Stopped from the phone.");
+    _ = Task.Delay(500).ContinueWith(_ => app.Lifetime.StopApplication());
+    return Results.Ok();
+});
 
 app.MapGet("/img/{name}", (string name) =>
 {
@@ -152,7 +165,7 @@ async Task Pump(StreamReader reader, bool normal)
 }
 
 string cloudflared = await GetCloudflared();
-app.Lifetime.ApplicationStopping.Register(() => { EmptyTemp(); if (tunnel is { HasExited: false }) tunnel.Kill(); });
+app.Lifetime.ApplicationStopping.Register(() => { if (Running()) proc!.Kill(entireProcessTree: true); EmptyTemp(); if (tunnel is { HasExited: false }) tunnel.Kill(); });
 _ = Announce();
 Console.WriteLine($"\nYour sync key: {string.Join('-', key.Chunk(4).Select(c => new string(c)))}\nType it on your phone once. Keep this window open.");
 app.Run("http://localhost:5123");

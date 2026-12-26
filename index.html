@@ -35,9 +35,11 @@ body{padding-bottom:30px}
 input,textarea{font-size:16px}
 hr{border:0;border-top:1px solid var(--dim);margin:22px 0}
 #prompt{margin-top:16px}
+#shutdown{position:absolute;right:14px;top:calc(env(safe-area-inset-top) + 14px)}
 </style>
 </head>
 <body>
+<button id="shutdown" hidden>Stop</button>
 <h1>Darkroom</h1>
 <p id="status" role="status">Not connected.</p>
 <details id="setup" open>
@@ -188,6 +190,7 @@ async function poll() {
     $("status").textContent = e instanceof TypeError ? "Can't reach your computer. Looking for it again…" : e.message;
     if (e instanceof TypeError) base = "";
     $("setup").open = true;
+    $("shutdown").hidden = true;
   }
   timer = setTimeout(poll, base ? 1500 : 10000);
 }
@@ -196,9 +199,13 @@ function render(s) {
   // The computer has already sent the link, so the script's link question is never shown.
   const q = s.question.startsWith("Hugging Face model link") ? "" : s.question, ready = q.startsWith("Prompt");
   $("setup").open = false;
+  $("shutdown").hidden = false;
   if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
   loaded = s.running && (loaded || ready || s.log.includes("Prompt (blank to quit):"));
-  s.images.forEach(receive);
+  // Pictures left over from a cancelled request are thrown away.
+  const wanted = s.images.filter(n => !batch || n.startsWith(`image_${batch.id}_`));
+  wanted.forEach(receive);
+  for (const n of s.images) if (!wanted.includes(n)) api("received", { value: n }).catch(() => {});
   if (!s.running) {
     const error = s.log.match(/(Couldn't load|Stopped:|This .*supported).*/);
     $("status").textContent = error ? error[0] : "Connected.";
@@ -212,20 +219,20 @@ function render(s) {
     if (ready && queued) {
       const request = queued;
       queued = null;
-      $("go").disabled = true;
       send(request);
       return;
     }
-    if (ready && batch && s.images.every(n => files.get(n))) batch.done = true;
-    $("go").disabled = !ready;
-    $("status").textContent = ready ? "Ready." : "Generating…";
+    const finished = batch && s.log.includes(`Finished ${batch.id}`);
+    if (finished && wanted.every(n => files.get(n))) batch.done = true;
+    $("go").disabled = false;
+    $("status").textContent = batch ? (finished ? "Ready." : "Generating…") : ready ? "Ready." : "Working…";
     drawResults();
     drawProgress(s.log);
   } else if (!q && (fromPreset || answers.length || /Fetching \d+ files|Loading pipeline|Loading checkpoint|Graphics card:|%\|/.test(s.log))) {
     // Nothing left to choose, so the prompt can be written while the model loads.
     show("s3");
     $("savePreset").disabled = true;
-    $("go").disabled = !!queued;
+    $("go").disabled = false;
     $("status").textContent = queued ? "Queued. Starts when the model has loaded." : "Loading the model. You can write your prompt now.";
     drawResults();
     for (const label of document.querySelectorAll(".wait span")) label.textContent = "Waiting for the model…";
@@ -313,7 +320,8 @@ function drawResults() {
 function drawProgress(log) {
   const box = document.querySelector(".wait"), fill = box?.querySelector(".fill");
   if (!fill) return;
-  const from = Math.max(...["Saved (seed", '{"prompt"', "Generation failed"].map(t => log.lastIndexOf(t)), 0);
+  const started = log.lastIndexOf(`Started ${batch.id}`);
+  const from = started < 0 ? log.length : Math.max(started, log.lastIndexOf("Saved (seed"), log.lastIndexOf("Generation failed"));
   const last = [...log.slice(from).matchAll(/(\d+)%\|/g)].pop();
   const percent = last ? Number(last[1]) : 0;
   fill.style.width = percent + "%";
@@ -367,6 +375,17 @@ async function connect() {
   poll();
 }
 $("connect").onclick = connect;
+$("shutdown").onclick = async () => {
+  if (!confirm("Shut down the server on your computer? You'll have to start it there again.")) return;
+  try { await api("shutdown", {}); } catch { return alert("Couldn't stop the server. Try again."); }
+  epoch++;
+  clearTimeout(timer);
+  base = screen = ""; loaded = false; batch = queued = null; replay = [];
+  for (const id of ["s1", "s2", "s3", "shutdown"]) $(id).hidden = true;
+  drawResults();
+  $("setup").open = true;
+  $("status").textContent = "Server stopped.";
+};
 $("add").onclick = () => start($("link").value.trim());
 $("reply").onclick = () => { const v = $("answer").value.trim(); if (v) { if ($("answer").type !== "password") remember({ q: question, text: v }); $("answer").value = ""; $("answerRow").hidden = true; send(v); } };
 for (const b of document.querySelectorAll("[data-back]")) b.onclick = async () => {
@@ -401,8 +420,8 @@ $("go").onclick = () => {
   for (const picture of files.values()) if (picture) URL.revokeObjectURL(picture.url);
   files = new Map();
   $("results").replaceChildren();
-  batch = { count, done: false };
-  $("go").disabled = true;
+  request.id = Date.now();
+  batch = { count, done: false, id: request.id };
   drawResults();
   if (!loaded) {
     queued = JSON.stringify(request);
