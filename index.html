@@ -161,7 +161,7 @@ function drawPresets() {
 }
 // Answers a loading question the way the preset did. Returns false if it can't.
 function autoAnswer(q, listed) {
-  const i = replay.findIndex(step => step.q === q);
+  const i = replay.findIndex(step => step.q.includes(q));
   if (i < 0) return false;
   const [step] = replay.splice(i, 1);
   const value = step.file ? listed.findLast(n => n[2] === step.file)?.[1] : step.text;
@@ -196,8 +196,9 @@ async function poll() {
 }
 
 function render(s) {
-  // The computer has already sent the link, so the script's link question is never shown.
-  const q = s.question.startsWith("Hugging Face model link") ? "" : s.question, ready = q.startsWith("Prompt");
+  // Only the script's real questions count. Other output can end in ":" for a moment.
+  const q = s.question.match(/(Which file number\? |This is an add-on \(LoRA\)\. Paste its base model's link: |Paste your token: |Prompt \(blank to quit\): )$/)?.[0] || "",
+    ready = q.startsWith("Prompt");
   $("setup").open = false;
   $("shutdown").hidden = false;
   if ($("log").textContent !== s.log) { $("log").textContent = s.log; $("log").scrollTop = 1e9; }
@@ -228,7 +229,7 @@ function render(s) {
     $("status").textContent = batch ? (finished ? "Ready." : "Generating…") : ready ? "Ready." : "Working…";
     drawResults();
     drawProgress(s.log);
-  } else if (!q && (fromPreset || answers.length || /Fetching \d+ files|Loading pipeline|Loading checkpoint|Graphics card:|%\|/.test(s.log))) {
+  } else if (!q && (screen === "s3" || fromPreset || answers.length || /Fetching \d+ files|Loading pipeline|Loading checkpoint|Graphics card:/.test(s.log))) {
     // Nothing left to choose, so the prompt can be written while the model loads.
     show("s3");
     $("savePreset").disabled = true;
